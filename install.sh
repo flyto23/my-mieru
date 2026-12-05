@@ -2,17 +2,16 @@
 # mieru 个人自建一键脚本(单用户,仅供自己使用) —— 支持 IPv4 + IPv6 双栈
 #
 # 用法(在全新的 Debian / Ubuntu / CentOS / Rocky VPS 上,用 root 执行):
-#   bash install.sh             安装并启动,最后打印客户端配置
-#   bash install.sh --show      重新打印客户端配置
-#   bash install.sh --uninstall 卸载 mita 并删除本脚本生成的文件
+#   bash install.sh                                交互式输入端口/用户名/密码并安装
+#   bash install.sh -p 23456 -u alice -w Secr3t!   带参数直接安装(跳过交互提问)
+#   bash install.sh --show                         重新打印客户端配置
+#   bash install.sh --uninstall                    卸载 mita 并删除本脚本生成的文件
 #
-# 可选环境变量:
+# 可选环境变量(优先级低于命令行参数,高于交互默认值):
 #   MITA_VERSION=3.38.1   指定版本(默认取 GitHub 最新版)
 #   MIERU_PORT=23456      指定端口(默认在 11000-29901 里随机挑一个空闲的)
-#
-# 本脚本只做一件事:装官方 mita、配一个用户、打开 BBR、输出客户端配置。
-# 不做多用户、不做面板、不做流量统计。
-# 已增强:自动检测公网 IPv4 + IPv6,有 IPv6 时客户端同时生成双节点。
+#   MIERU_USER=alice      指定用户名(默认随机生成 uxxxxxxx)
+#   MIERU_PASS=xxxx       指定密码(默认随机生成 24 位字母数字)
 set -euo pipefail
 
 FALLBACK_VERSION="3.38.1"
@@ -64,9 +63,7 @@ public_ipv6() {
   local ip
   for u in https://api64.ipify.org https://ipv6.icanhazip.com https://ifconfig.co; do
     ip=$(curl -6 -fsS --max-time 8 "$u" 2>/dev/null | tr -d '[:space:]') || true
-    # 简单校验是否像 IPv6
     if [[ "$ip" == *:*:* && "$ip" != *:*:*:*:*:*:*:*:*:* ]]; then
-      # 排除 link-local
       [[ "$ip" != fe80:* ]] && { echo "$ip"; return; }
     fi
   done
@@ -81,10 +78,114 @@ pick_port() {
     p=$(( 11000 + RANDOM % 18902 ))
     port_in_use "$p" || { echo "$p"; return; }
   done
-  die "找不到空闲端口,请用 MIERU_PORT=xxxxx 手动指定"
+  die "找不到空闲端口,请用 -p / MIERU_PORT 手动指定"
 }
 
 rand_str() { head -c 512 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-"$1"; }
+
+validate_port() {
+  local p="$1"
+  [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -ge 1025 ] && [ "$p" -le 65535 ] || die "端口要在 1025-65535 之间(当前: $p)"
+  port_in_use "$p" && die "端口 $p 已被占用"
+}
+
+validate_user() {
+  local u="$1"
+  [[ "$u" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] || die "用户名仅支持字母、数字、下划线、点、短横线(1-64位)"
+}
+
+validate_pass() {
+  local pw="$1"
+  [ "${#pw}" -ge 6 ] || die "密码长度至少为 6 位"
+  [[ "$pw" != *$'\n'* && "$pw" != *$'\r'* ]] || die "密码不能包含换行符"
+}
+
+# 读取交互输入(优先 /dev/tty 以兼容 curl ... | bash 管道场景)
+read_tty() {
+  local prompt="$1" out=""
+  if [ -r /dev/tty ]; then
+    printf "%s" "$prompt" >/dev/tty
+    IFS= read -r out </dev/tty || true
+  elif [ -t 0 ]; then
+    printf "%s" "$prompt"
+    IFS= read -r out || true
+  fi
+  printf "%s" "$out"
+}
+
+# 交互式收集未通过参数/环境变量指定的配置
+prompt_credentials() {
+  local default_port default_user default_pass input
+
+  default_port="${CLI_PORT:-${MIERU_PORT:-$(pick_port)}}"
+  default_user="${CLI_USER:-${MIERU_USER:-u$(rand_str 7)}}"
+  default_pass="${CLI_PASS:-${MIERU_PASS:-$(rand_str 24)}}"
+
+  # 若已全部通过命令行参数传入，则不打断交互
+  if [[ -n "$CLI_PORT" && -n "$CLI_USER" && -n "$CLI_PASS" ]]; then
+    OPT_PORT="$CLI_PORT"
+    OPT_USER="$CLI_USER"
+    OPT_PASS="$CLI_PASS"
+    return
+  fi
+
+  if [ ! -r /dev/tty ] && [ ! -t 0 ]; then
+    OPT_PORT="$default_port"
+    OPT_USER="$default_user"
+    OPT_PASS="$default_pass"
+    return
+  fi
+
+  echo
+  info "请输入 Mieru 连接参数(直接回车使用括号内默认值)"
+
+  if [[ -n "$CLI_PORT" ]]; then
+    OPT_PORT="$CLI_PORT"
+  else
+    while true; do
+      input=$(read_tty "  端口号 [默认: $default_port]: ")
+      OPT_PORT="${input:-$default_port}"
+      if [[ "$OPT_PORT" =~ ^[0-9]+$ ]] && [ "$OPT_PORT" -ge 1025 ] && [ "$OPT_PORT" -le 65535 ]; then
+        if port_in_use "$OPT_PORT"; then
+          red "  端口 $OPT_PORT 已被占用，请重新输入"
+        else
+          break
+        fi
+      else
+        red "  端口必须是 1025-65535 之间的数字"
+      fi
+    done
+  fi
+
+  if [[ -n "$CLI_USER" ]]; then
+    OPT_USER="$CLI_USER"
+  else
+    while true; do
+      input=$(read_tty "  用户名 [默认: $default_user]: ")
+      OPT_USER="${input:-$default_user}"
+      if [[ "$OPT_USER" =~ ^[A-Za-z0-9_.-]{1,64}$ ]]; then
+        break
+      else
+        red "  用户名仅支持字母、数字、_、.、-(1-64位)"
+      fi
+    done
+  fi
+
+  if [[ -n "$CLI_PASS" ]]; then
+    OPT_PASS="$CLI_PASS"
+  else
+    while true; do
+      input=$(read_tty "  密码   [默认: $default_pass]: ")
+      OPT_PASS="${input:-$default_pass}"
+      if [ "${#OPT_PASS}" -ge 6 ] && [[ "$OPT_PASS" != *$'\n'* && "$OPT_PASS" != *$'\r'* ]]; then
+        break
+      else
+        red "  密码至少 6 位且不能包含换行符"
+      fi
+    done
+  fi
+  echo
+}
 
 # ---------- 打印客户端配置 ----------
 write_client_yaml() {
@@ -96,7 +197,7 @@ write_client_yaml() {
   [[ -n "${SERVER_IP6:-}" ]] && has_v6=true
 
   cat >"$CLIENT_YAML" <<EOF
-# mihomo(Clash Meta)客户端配置 —— 由 install.sh 生成（支持 IPv4 + IPv6）
+# mihomo(Clash Meta)客户端配置 —— 由 install.sh 生成(支持 IPv4 + IPv6)
 # 这个文件里有你的密码,别发给别人。
 mixed-port: 7890
 allow-lan: false
@@ -189,7 +290,6 @@ show_client() {
   echo "分享链接(小火箭 / Hiddify 可直接导入):"
   echo "  [IPv4] mierus://$USERNAME:$PASSWORD@$SERVER_IP?profile=my-mieru-v4&port=$PORT&protocol=TCP&multiplexing=MULTIPLEXING_LOW#my-mieru-v4"
   if [[ -n "${SERVER_IP6:-}" ]]; then
-    # IPv6 地址在 URL 里需要用 [] 包裹
     echo "  [IPv6] mierus://$USERNAME:$PASSWORD@[$SERVER_IP6]?profile=my-mieru-v6&port=$PORT&protocol=TCP&multiplexing=MULTIPLEXING_LOW#my-mieru-v6"
   fi
   echo
@@ -206,7 +306,6 @@ show_client() {
 
 # ---------- 卸载 ----------
 uninstall() {
-  # 只卸载本脚本装的;机器上别人装的 mita 不碰
   [ -f "$STATE_FILE" ] || die "找不到 $STATE_FILE,这台机器上的 mita 不是本脚本装的,不卸载"
   info "停止并卸载 mita"
   if command -v mita >/dev/null 2>&1; then mita stop >/dev/null 2>&1 || true; fi
@@ -226,7 +325,6 @@ uninstall() {
       firewall-cmd --reload >/dev/null 2>&1 || true
     fi
   fi
-  # dpkg -P 不会删 mita 自己存的配置,不删的话重装后旧账号还能连
   rm -rf "$STATE_DIR" "$CLIENT_YAML" /etc/sysctl.d/99-mieru-bbr.conf /etc/mita
   green "已卸载。"
 }
@@ -237,17 +335,22 @@ install() {
     info "检测到之前已经装过,直接打印配置(要重装请先 --uninstall)"
     show_client; exit 0
   fi
-  # 机器上已有别的 mita 配置就不动它,免得把正在用的服务覆盖掉
   if command -v mita >/dev/null 2>&1 && mita describe config 2>/dev/null | grep -q '"users"'; then
     die "这台机器上已经有 mita 在用了(且不是本脚本装的)。为避免覆盖现有配置,脚本退出。"
   fi
 
+  prompt_credentials
+
   local pkg arch ver port user pass ip ip6 file url fw=none
   pkg=$(detect_pkg); arch=$(detect_arch)
-  ver=${MITA_VERSION:-$(latest_version)}
-  port=${MIERU_PORT:-$(pick_port)}
-  [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1025 ] && [ "$port" -le 65535 ] || die "端口要在 1025-65535 之间"
-  port_in_use "$port" && die "端口 $port 已被占用"
+  ver="${CLI_VER:-${MITA_VERSION:-$(latest_version)}}"
+  port="$OPT_PORT"
+  user="$OPT_USER"
+  pass="$OPT_PASS"
+
+  validate_port "$port"
+  validate_user "$user"
+  validate_pass "$pass"
 
   info "安装 mita v$ver($pkg / $arch)"
   if [ "$pkg" = deb ]; then
@@ -264,11 +367,9 @@ install() {
   if [ "$pkg" = deb ]; then dpkg -i "$tmp/$file" >/dev/null; else rpm -Uvh --force "$tmp/$file" >/dev/null; fi
   rm -rf "$tmp"
 
-  # 等守护进程起来
   for _ in $(seq 1 20); do mita status >/dev/null 2>&1 && break; sleep 1; done
 
-  user="u$(rand_str 7)"; pass=$(rand_str 24)
-  info "写入配置(端口 $port,单用户,双栈 DNS)"
+  info "写入配置(端口 $port, 用户名 $user, 双栈 DNS)"
   local cfg; cfg=$(mktemp)
   cat >"$cfg" <<EOF
 {
@@ -278,7 +379,6 @@ install() {
   "dns": { "dualStack": "USE_FIRST_IP" }
 }
 EOF
-  # replace 而不是 apply:apply 会把旧配置里的用户合并进来
   mita replace config "$cfg" >/dev/null || { rm -f "$cfg"; die "mita 拒绝了配置"; }
   rm -f "$cfg"
   mita start >/dev/null
@@ -344,10 +444,34 @@ EOF
   show_client
 }
 
-case "${1:-}" in
-  ""|--install) install ;;
-  --show)       show_client ;;
-  --uninstall)  uninstall ;;
-  -h|--help)    sed -n '2,16p' "$0" ;;
-  *) die "未知参数:$1(可用:--show / --uninstall / --help)" ;;
+# ---------- 参数解析 ----------
+ACTION="install"
+CLI_PORT=""
+CLI_USER=""
+CLI_PASS=""
+CLI_VER=""
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --install)        ACTION="install"; shift ;;
+    --show)           ACTION="show"; shift ;;
+    --uninstall)      ACTION="uninstall"; shift ;;
+    -h|--help)        ACTION="help"; shift ;;
+    -p|--port)        [ "${2:-}" ] || die "$1 需要参数"; CLI_PORT="$2"; shift 2 ;;
+    --port=*)         CLI_PORT="${1#*=}"; shift ;;
+    -u|--user)        [ "${2:-}" ] || die "$1 需要参数"; CLI_USER="$2"; shift 2 ;;
+    --user=*)         CLI_USER="${1#*=}"; shift ;;
+    -w|--pass)        [ "${2:-}" ] || die "$1 需要参数"; CLI_PASS="$2"; shift 2 ;;
+    --pass=*)         CLI_PASS="${1#*=}"; shift ;;
+    -v|--version)     [ "${2:-}" ] || die "$1 需要参数"; CLI_VER="$2"; shift 2 ;;
+    --version=*)      CLI_VER="${1#*=}"; shift ;;
+    *)                die "未知参数:$1(可用:--show / --uninstall / -p / -u / -w / -v / --help)" ;;
+  esac
+done
+
+case "$ACTION" in
+  install)   install ;;
+  show)      show_client ;;
+  uninstall) uninstall ;;
+  help)      sed -n '2,18p' "$0" ;;
 esac
