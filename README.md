@@ -33,7 +33,7 @@
 ## 第二步:一键安装
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/RiceBlack67/mieru-tutorial/main/install.sh
+curl -fsSLO https://raw.githubusercontent.com/flyto23/my-mieru/main/install.sh
 bash install.sh
 ```
 
