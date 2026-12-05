@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mieru 个人自建一键脚本(单用户,仅供自己使用)
+# mieru 个人自建一键脚本(单用户,仅供自己使用) —— 支持 IPv4 + IPv6 双栈
 #
 # 用法(在全新的 Debian / Ubuntu / CentOS / Rocky VPS 上,用 root 执行):
 #   bash install.sh             安装并启动,最后打印客户端配置
@@ -12,6 +12,7 @@
 #
 # 本脚本只做一件事:装官方 mita、配一个用户、打开 BBR、输出客户端配置。
 # 不做多用户、不做面板、不做流量统计。
+# 已增强:自动检测公网 IPv4 + IPv6,有 IPv6 时客户端同时生成双节点。
 set -euo pipefail
 
 FALLBACK_VERSION="3.38.1"
@@ -48,13 +49,28 @@ latest_version() {
   [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && echo "$v" || echo "$FALLBACK_VERSION"
 }
 
-public_ip() {
+# 检测公网 IPv4
+public_ipv4() {
   local ip
-  for u in https://api.ipify.org https://ifconfig.me https://ipinfo.io/ip; do
+  for u in https://api.ipify.org https://ifconfig.me https://ipinfo.io/ip https://ipv4.icanhazip.com; do
     ip=$(curl -4 -fsS --max-time 8 "$u" 2>/dev/null | tr -d '[:space:]') || true
     [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && { echo "$ip"; return; }
   done
-  echo "你的服务器IP"
+  echo ""
+}
+
+# 检测公网 IPv6（没有则返回空）
+public_ipv6() {
+  local ip
+  for u in https://api64.ipify.org https://ipv6.icanhazip.com https://ifconfig.co; do
+    ip=$(curl -6 -fsS --max-time 8 "$u" 2>/dev/null | tr -d '[:space:]') || true
+    # 简单校验是否像 IPv6
+    if [[ "$ip" == *:*:* && "$ip" != *:*:*:*:*:*:*:*:*:* ]]; then
+      # 排除 link-local
+      [[ "$ip" != fe80:* ]] && { echo "$ip"; return; }
+    fi
+  done
+  echo ""
 }
 
 port_in_use() { ss -Htln "sport = :$1" 2>/dev/null | grep -q . ; }
@@ -75,14 +91,18 @@ write_client_yaml() {
   # shellcheck disable=SC1090
   . "$STATE_FILE"
   umask 077
+
+  local has_v6=false
+  [[ -n "${SERVER_IP6:-}" ]] && has_v6=true
+
   cat >"$CLIENT_YAML" <<EOF
-# mihomo(Clash Meta)客户端配置 —— 由 install.sh 生成
+# mihomo(Clash Meta)客户端配置 —— 由 install.sh 生成（支持 IPv4 + IPv6）
 # 这个文件里有你的密码,别发给别人。
 mixed-port: 7890
 allow-lan: false
 mode: rule
 log-level: info
-ipv6: false
+ipv6: true
 
 dns:
   enable: true
@@ -95,7 +115,7 @@ dns:
     - "+.local"
 
 proxies:
-  - name: my-mieru
+  - name: my-mieru-v4
     type: mieru
     server: $SERVER_IP
     port: $PORT
@@ -103,12 +123,37 @@ proxies:
     username: $USERNAME
     password: $PASSWORD
     multiplexing: MULTIPLEXING_LOW
+EOF
+
+  if $has_v6; then
+    cat >>"$CLIENT_YAML" <<EOF
+  - name: my-mieru-v6
+    type: mieru
+    server: $SERVER_IP6
+    port: $PORT
+    transport: TCP
+    username: $USERNAME
+    password: $PASSWORD
+    multiplexing: MULTIPLEXING_LOW
+EOF
+  fi
+
+  cat >>"$CLIENT_YAML" <<EOF
 
 proxy-groups:
   - name: PROXY
     type: select
     proxies:
-      - my-mieru
+      - my-mieru-v4
+EOF
+
+  if $has_v6; then
+    cat >>"$CLIENT_YAML" <<EOF
+      - my-mieru-v6
+EOF
+  fi
+
+  cat >>"$CLIENT_YAML" <<EOF
       - DIRECT
 
 rules:
@@ -127,19 +172,35 @@ show_client() {
   echo
   green "================ 客户端需要填的内容 ================"
   echo "  协议      mieru"
-  echo "  服务器    $SERVER_IP"
   echo "  端口      $PORT"
   echo "  传输      TCP"
   echo "  用户名    $USERNAME"
   echo "  密码      $PASSWORD"
   echo "  多路复用  低(MULTIPLEXING_LOW)"
+  echo
+  echo "  IPv4 服务器: $SERVER_IP"
+  if [[ -n "${SERVER_IP6:-}" ]]; then
+    echo "  IPv6 服务器: $SERVER_IP6"
+  else
+    echo "  IPv6 服务器: (未检测到公网 IPv6)"
+  fi
   green "===================================================="
   echo
   echo "分享链接(小火箭 / Hiddify 可直接导入):"
-  echo "  mierus://$USERNAME:$PASSWORD@$SERVER_IP?profile=my-mieru&port=$PORT&protocol=TCP&multiplexing=MULTIPLEXING_LOW#my-mieru"
+  echo "  [IPv4] mierus://$USERNAME:$PASSWORD@$SERVER_IP?profile=my-mieru-v4&port=$PORT&protocol=TCP&multiplexing=MULTIPLEXING_LOW#my-mieru-v4"
+  if [[ -n "${SERVER_IP6:-}" ]]; then
+    # IPv6 地址在 URL 里需要用 [] 包裹
+    echo "  [IPv6] mierus://$USERNAME:$PASSWORD@[$SERVER_IP6]?profile=my-mieru-v6&port=$PORT&protocol=TCP&multiplexing=MULTIPLEXING_LOW#my-mieru-v6"
+  fi
   echo
   echo "完整的 Clash Meta(mihomo)配置已保存在:$CLIENT_YAML"
   echo "可以 cat 出来复制,或用 scp 下载到电脑上导入。"
+  echo
+  if [[ -n "${SERVER_IP6:-}" ]]; then
+    green "已自动生成 IPv4 + IPv6 双节点，客户端可自由选择或做 url-test/fallback。"
+  else
+    red "当前未检测到公网 IPv6。如需双栈，请先确保 VPS 已分配公网 IPv6 并重新运行脚本。"
+  fi
   echo
 }
 
@@ -157,7 +218,9 @@ uninstall() {
   if [ -f "$STATE_FILE" ]; then
     # shellcheck disable=SC1090
     . "$STATE_FILE"
-    if [ "${FW:-}" = ufw ]; then ufw delete allow "$PORT/tcp" >/dev/null 2>&1 || true; fi
+    if [ "${FW:-}" = ufw ]; then
+      ufw delete allow "$PORT/tcp" >/dev/null 2>&1 || true
+    fi
     if [ "${FW:-}" = firewalld ]; then
       firewall-cmd --permanent --remove-port="$PORT/tcp" >/dev/null 2>&1 || true
       firewall-cmd --reload >/dev/null 2>&1 || true
@@ -179,7 +242,7 @@ install() {
     die "这台机器上已经有 mita 在用了(且不是本脚本装的)。为避免覆盖现有配置,脚本退出。"
   fi
 
-  local pkg arch ver port user pass ip file url fw=none
+  local pkg arch ver port user pass ip ip6 file url fw=none
   pkg=$(detect_pkg); arch=$(detect_arch)
   ver=${MITA_VERSION:-$(latest_version)}
   port=${MIERU_PORT:-$(pick_port)}
@@ -205,14 +268,14 @@ install() {
   for _ in $(seq 1 20); do mita status >/dev/null 2>&1 && break; sleep 1; done
 
   user="u$(rand_str 7)"; pass=$(rand_str 24)
-  info "写入配置(端口 $port,单用户)"
+  info "写入配置(端口 $port,单用户,双栈 DNS)"
   local cfg; cfg=$(mktemp)
   cat >"$cfg" <<EOF
 {
   "portBindings": [ { "port": $port, "protocol": "TCP" } ],
   "users": [ { "name": "$user", "password": "$pass" } ],
   "loggingLevel": "INFO",
-  "dns": { "dualStack": "PREFER_IPv4" }
+  "dns": { "dualStack": "USE_FIRST_IP" }
 }
 EOF
   # replace 而不是 apply:apply 会把旧配置里的用户合并进来
@@ -241,22 +304,37 @@ EOF
     fi
   fi
 
-  info "放行防火墙端口"
+  info "放行防火墙端口 (IPv4 + IPv6)"
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-    ufw allow "$port/tcp" >/dev/null && fw=ufw && echo "  ufw 已放行 $port/tcp"
+    ufw allow "$port/tcp" >/dev/null && fw=ufw && echo "  ufw 已放行 $port/tcp (同时覆盖 IPv4/IPv6)"
   elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
     firewall-cmd --permanent --add-port="$port/tcp" >/dev/null && firewall-cmd --reload >/dev/null && fw=firewalld \
       && echo "  firewalld 已放行 $port/tcp"
   else
     echo "  系统防火墙未启用,无需处理"
   fi
-  echo "  ⚠️ 如果服务商控制台有「安全组 / 防火墙」(阿里云、AWS、Oracle 等),记得在那里也放行 TCP $port"
+  echo "  ⚠️ 如果服务商控制台有「安全组 / 防火墙」(阿里云、AWS、Oracle 等),请同时放行 TCP $port 的 IPv4 和 IPv6 (::/0)"
 
-  ip=$(public_ip)
+  info "检测公网 IP"
+  ip=$(public_ipv4)
+  ip6=$(public_ipv6)
+  if [[ -z "$ip" ]]; then
+    red "  未能检测到公网 IPv4，将使用占位符，请稍后手动修改"
+    ip="你的服务器IPv4"
+  else
+    echo "  IPv4: $ip"
+  fi
+  if [[ -n "$ip6" ]]; then
+    echo "  IPv6: $ip6"
+  else
+    echo "  IPv6: 未检测到公网 IPv6（如需双栈请先开启 VPS 的 IPv6）"
+  fi
+
   mkdir -p "$STATE_DIR"; chmod 700 "$STATE_DIR"
   umask 077
   cat >"$STATE_FILE" <<EOF
 SERVER_IP=$ip
+SERVER_IP6=$ip6
 PORT=$port
 USERNAME=$user
 PASSWORD=$pass
@@ -270,6 +348,6 @@ case "${1:-}" in
   ""|--install) install ;;
   --show)       show_client ;;
   --uninstall)  uninstall ;;
-  -h|--help)    sed -n '2,13p' "$0" ;;
+  -h|--help)    sed -n '2,16p' "$0" ;;
   *) die "未知参数:$1(可用:--show / --uninstall / --help)" ;;
 esac
