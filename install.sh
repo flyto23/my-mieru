@@ -85,8 +85,13 @@ rand_str() { head -c 512 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-"$
 
 validate_port() {
   local p="$1"
-  [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -ge 1025 ] && [ "$p" -le 65535 ] || die "端口要在 1025-65535 之间(当前: $p)"
-  port_in_use "$p" && die "端口 $p 已被占用"
+  if ! [[ "$p" =~ ^[0-9]+$ ]] || [ "$p" -lt 1025 ] || [ "$p" -gt 65535 ]; then
+    die "端口要在 1025-65535 之间(当前: $p)"
+  fi
+  if port_in_use "$p"; then
+    die "端口 $p 已被占用"
+  fi
+  return 0
 }
 
 validate_user() {
@@ -121,7 +126,6 @@ prompt_credentials() {
   default_user="${CLI_USER:-${MIERU_USER:-u$(rand_str 7)}}"
   default_pass="${CLI_PASS:-${MIERU_PASS:-$(rand_str 24)}}"
 
-  # 若已全部通过命令行参数传入，则不打断交互
   if [[ -n "$CLI_PORT" && -n "$CLI_USER" && -n "$CLI_PASS" ]]; then
     OPT_PORT="$CLI_PORT"
     OPT_USER="$CLI_USER"
