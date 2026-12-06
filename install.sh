@@ -4,7 +4,7 @@
 # 用法(在全新的 Debian / Ubuntu / CentOS / Rocky VPS 上,用 root 执行):
 #   bash install.sh                                交互式输入端口/用户名/密码并安装
 #   bash install.sh -p 23456 -u alice -w Secr3t!   带参数直接安装(跳过交互提问)
-#   bash install.sh --show                         重新打印客户端配置
+#   bash install.sh --show                         重新打印客户端配置(同时更新 YAML 与 sing-box JSON)
 #   bash install.sh --uninstall                    卸载 mita 并删除本脚本生成的文件
 #
 # 可选环境变量(优先级低于命令行参数,高于交互默认值):
@@ -18,6 +18,7 @@ FALLBACK_VERSION="3.38.1"
 STATE_DIR="/etc/mieru-selfhost"
 STATE_FILE="$STATE_DIR/state.env"
 CLIENT_YAML="/root/mieru-client.yaml"
+CLIENT_JSON="/root/mieru-singbox.json"
 
 red()   { printf '\033[31m%s\033[0m\n' "$*"; }
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
@@ -191,7 +192,15 @@ prompt_credentials() {
   echo
 }
 
-# ---------- 打印客户端配置 ----------
+# JSON 字符串转义辅助函数
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "$s"
+}
+
+# ---------- 生成 mihomo (Clash Meta) YAML 配置 ----------
 write_client_yaml() {
   # shellcheck disable=SC1090
   . "$STATE_FILE"
@@ -269,9 +278,141 @@ rules:
 EOF
 }
 
+# ---------- 生成 sing-box JSON 配置 (适配 sing-box 1.12+ 规范) ----------
+write_client_json() {
+  # shellcheck disable=SC1090
+  . "$STATE_FILE"
+  umask 077
+
+  local has_v6=false
+  [[ -n "${SERVER_IP6:-}" ]] && has_v6=true
+
+  local esc_user esc_pass
+  esc_user=$(json_escape "$USERNAME")
+  esc_pass=$(json_escape "$PASSWORD")
+
+  cat >"$CLIENT_JSON" <<EOF
+{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "remote",
+        "type": "tls",
+        "server": "8.8.8.8"
+      },
+      {
+        "tag": "local",
+        "type": "udp",
+        "server": "223.5.5.5"
+      }
+    ],
+    "rules": [
+      {
+        "rule_set": "geosite-cn",
+        "server": "local"
+      }
+    ],
+    "final": "remote"
+  },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 7890
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "PROXY",
+      "outbounds": [
+        "my-mieru-v4"$(if $has_v6; then printf ',\n        "my-mieru-v6"'; fi),
+        "direct"
+      ],
+      "default": "my-mieru-v4"
+    },
+    {
+      "type": "mieru",
+      "tag": "my-mieru-v4",
+      "server": "$SERVER_IP",
+      "server_port": $PORT,
+      "transport": "TCP",
+      "username": "$esc_user",
+      "password": "$esc_pass",
+      "multiplexing": "MULTIPLEXING_LOW"
+    }$(if $has_v6; then cat <<V6EOF
+,
+    {
+      "type": "mieru",
+      "tag": "my-mieru-v6",
+      "server": "$SERVER_IP6",
+      "server_port": $PORT,
+      "transport": "TCP",
+      "username": "$esc_user",
+      "password": "$esc_pass",
+      "multiplexing": "MULTIPLEXING_LOW"
+    }
+V6EOF
+fi),
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct"
+      },
+      {
+        "rule_set": [
+          "geosite-cn",
+          "geoip-cn"
+        ],
+        "outbound": "direct"
+      }
+    ],
+    "rule_set": [
+      {
+        "tag": "geosite-cn",
+        "type": "remote",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
+        "download_detour": "PROXY"
+      },
+      {
+        "tag": "geoip-cn",
+        "type": "remote",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
+        "download_detour": "PROXY"
+      }
+    ],
+    "final": "PROXY",
+    "auto_detect_interface": true,
+    "default_domain_resolver": "local"
+  }
+}
+EOF
+}
+
 show_client() {
   [ -f "$STATE_FILE" ] || die "还没安装过(找不到 $STATE_FILE)"
   write_client_yaml
+  write_client_json
   # shellcheck disable=SC1090
   . "$STATE_FILE"
   echo
@@ -297,8 +438,11 @@ show_client() {
     echo "  [IPv6] mierus://$USERNAME:$PASSWORD@[$SERVER_IP6]?profile=my-mieru-v6&port=$PORT&protocol=TCP&multiplexing=MULTIPLEXING_LOW#my-mieru-v6"
   fi
   echo
-  echo "完整的 Clash Meta(mihomo)配置已保存在:$CLIENT_YAML"
-  echo "可以 cat 出来复制,或用 scp 下载到电脑上导入。"
+  green "================ 客户端配置文件位置 ================"
+  echo "  Clash Meta (mihomo) YAML 配置: $CLIENT_YAML"
+  echo "  sing-box JSON 配置           : $CLIENT_JSON"
+  echo "  (可通过 cat 查看内容，或使用 scp 下载到本地客户端导入)"
+  green "===================================================="
   echo
   if [[ -n "${SERVER_IP6:-}" ]]; then
     green "已自动生成 IPv4 + IPv6 双节点，客户端可自由选择或做 url-test/fallback。"
@@ -329,7 +473,7 @@ uninstall() {
       firewall-cmd --reload >/dev/null 2>&1 || true
     fi
   fi
-  rm -rf "$STATE_DIR" "$CLIENT_YAML" /etc/sysctl.d/99-mieru-bbr.conf /etc/mita
+  rm -rf "$STATE_DIR" "$CLIENT_YAML" "$CLIENT_JSON" /etc/sysctl.d/99-mieru-bbr.conf /etc/mita
   green "已卸载。"
 }
 
