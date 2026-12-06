@@ -22,7 +22,7 @@
 ## 第一步:准备一台 VPS
 
 | 项目 | 建议 |
-|---|---|
+| --- | --- |
 | 系统 | **Debian 12** 或 Ubuntu 22.04 / 24.04(CentOS / Rocky 也支持) |
 | 配置 | 1 核 512MB 内存就够一个人用 |
 | 位置 | 日本、香港、新加坡、美国西海岸,离你越近延迟越低 |
@@ -36,9 +36,13 @@
 curl -fsSLO https://raw.githubusercontent.com/flyto23/my-mieru/main/install.sh
 bash install.sh
 ```
+
 带参数一键安装
+
+```bash
 curl -fsSLO https://raw.githubusercontent.com/flyto23/my-mieru/main/install.sh
 bash install.sh -p 55301 -u xd -w 'MyP@ssw0rd123'
+```
 
 脚本会做这些事,每一步都会在屏幕上显示:
 
@@ -76,7 +80,7 @@ bash install.sh -p 55301 -u xd -w 'MyP@ssw0rd123'
 ☠️ **最常见的坑:客户端不支持 mieru。** 原版 Clash、Clash for Windows、v2rayN(默认内核)都**不支持** mieru,导入后会全部超时或直接报错。请用下面这些:
 
 | 平台 | 客户端 | 导入方式 |
-|---|---|---|
+| --- | --- | --- |
 | Windows / macOS / Linux | **Clash Verge Rev** | 导入 `mieru-client.yaml` 文件 |
 | Android | **Clash Meta for Android** 或 **FlClash** | 导入 `mieru-client.yaml` 文件 |
 | iOS / iPadOS | **Shadowrocket(小火箭)** | 复制 `mierus://` 链接,打开小火箭会提示添加 |
@@ -100,7 +104,7 @@ scp root@你的VPS的IP:/root/mieru-client.yaml .
 ## 第四步:连不上?按顺序查
 
 | # | 检查什么 | 怎么查 / 怎么修 |
-|---|---|---|
+| --- | --- | --- |
 | 1 | **服务在不在跑** | VPS 上 `mita status`,应显示 `RUNNING`。不是的话 `systemctl restart mita` |
 | 2 | **安全组放行了没** | 去云服务商控制台确认端口已放行(TCP) |
 | 3 | **客户端内核对不对** | 见上一节,换成 mihomo 内核的客户端 |
