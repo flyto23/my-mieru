@@ -33,15 +33,15 @@
 ## 第二步:一键安装
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/flyto23/my-mieru/main/install.sh
-bash install.sh
+curl -fsSLO https://raw.githubusercontent.com/flyto23/my-mieru/main/my-mieru.sh
+bash my-mieru.sh
 ```
 
 带参数一键安装
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/flyto23/my-mieru/main/install.sh
-bash install.sh -p 55301 -u xd -w 'MyP@ssw0rd123'
+curl -fsSLO https://raw.githubusercontent.com/flyto23/my-mieru/main/my-mieru.sh
+bash my-mieru.sh -p 55301 -u xd -w 'MyP@ssw0rd123'
 ```
 
 脚本会做这些事,每一步都会在屏幕上显示:
@@ -73,7 +73,7 @@ bash install.sh -p 55301 -u xd -w 'MyP@ssw0rd123'
 
 > ⚠️ **云服务商的安全组**:阿里云、腾讯云、AWS、Oracle、Google Cloud 等在网页控制台还有一层防火墙(叫「安全组」或「防火墙规则」),脚本改不到。请去控制台**放行脚本打印的那个 TCP 端口**,否则一定连不上。
 
-以后想再看一次配置:`bash install.sh --show`
+以后想再看一次配置:bash my-mieru.sh --show
 
 ## 第三步:客户端
 
@@ -124,7 +124,7 @@ mita status                 # 查看运行状态
 systemctl restart mita      # 重启服务
 journalctl -u mita -n 50    # 看最近 50 行日志
 bash install.sh --show      # 重新打印客户端配置
-bash install.sh --uninstall # 完全卸载
+bash my-mieru.sh uninstall  # 完全卸载
 ```
 
 **想换端口和密码**(比如怀疑端口被干扰了):先 `--uninstall` 再重新运行一次 `install.sh`,会生成全新的端口和密码,然后在客户端里重新导入。
