@@ -37,6 +37,7 @@ curl -fsSLO https://raw.githubusercontent.com/flyto23/my-mieru/main/install.sh
 bash install.sh
 ```
 带参数一键安装
+curl -fsSLO https://raw.githubusercontent.com/flyto23/my-mieru/main/install.sh
 bash install.sh -p 55301 -u xd -w 'MyP@ssw0rd123'
 
 脚本会做这些事,每一步都会在屏幕上显示:
